@@ -6,6 +6,7 @@ export default {
     orders: '注文',
     finance: '財務',
     demandForecast: '需要予測',
+    restocking: '補充',
     companyName: '触媒コンポーネンツ',
     subtitle: '在庫管理システム'
   },
@@ -101,11 +102,40 @@ export default {
     }
   },
 
+  // Restocking
+  restocking: {
+    title: '補充',
+    description: '需要予測に基づき、予算内で補充品目を計画します',
+    budget: '予算',
+    budgetHint: 'スライダーをドラッグして利用可能な金額を設定します',
+    recommended: '推奨品目',
+    noRecommendations: 'この予算に収まる品目がありません。予算を増やすと推奨が表示されます。',
+    totalCost: '合計金額',
+    remainingBudget: '残り予算',
+    placeOrder: '発注する',
+    placing: '発注中...',
+    orderPlaced: '注文 {orderNumber} を受け付けました。納品予定は {days} 日後です。',
+    orderFailed: '発注できませんでした: {error}',
+    placeholderNote: '一部の単価とリードタイムは、実際のサプライヤーデータが追加されるまでの仮の値です。',
+    table: {
+      sku: 'SKU',
+      item: '品目',
+      quantity: '数量',
+      unitCost: '単価',
+      lineTotal: '小計',
+      leadTime: 'リードタイム'
+    }
+  },
+
   // Orders
   orders: {
     title: '注文',
     description: '顧客注文の表示と管理',
     allOrders: 'すべての注文',
+    submittedOrders: '提出済みの注文',
+    submittedEmpty: '補充注文はまだ提出されていません。補充タブから発注してください。',
+    leadTime: 'リードタイム',
+    leadTimeDays: '{days} 日',
     totalOrders: '総注文数',
     totalRevenue: '総収益',
     avgOrderValue: '平均注文額',

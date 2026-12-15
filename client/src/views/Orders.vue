@@ -27,9 +27,49 @@
         </div>
       </div>
 
+      <!-- Submitted restocking orders: loaded without filters, so the filter bar never hides them -->
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">{{ t('orders.allOrders') }} ({{ orders.length }})</h3>
+          <h3 class="card-title">{{ t('orders.submittedOrders') }} ({{ submittedOrders.length }})</h3>
+        </div>
+        <div v-if="submittedOrders.length === 0" class="submitted-empty">
+          {{ t('orders.submittedEmpty') }}
+        </div>
+        <div v-else class="table-container">
+          <table class="orders-table">
+            <thead>
+              <tr>
+                <th class="col-order-number">{{ t('orders.table.orderNumber') }}</th>
+                <th class="col-items">{{ t('orders.table.items') }}</th>
+                <th class="col-status">{{ t('orders.table.status') }}</th>
+                <th class="col-date">{{ t('orders.table.orderDate') }}</th>
+                <th class="col-date">{{ t('orders.table.expectedDelivery') }}</th>
+                <th class="col-lead">{{ t('orders.leadTime') }}</th>
+                <th class="col-value">{{ t('orders.table.totalValue') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="order in submittedOrders" :key="order.id">
+                <td class="col-order-number"><strong>{{ order.order_number }}</strong></td>
+                <td class="col-items">{{ t('orders.itemsCount', { count: order.items.length }) }}</td>
+                <td class="col-status">
+                  <span :class="['badge', getOrderStatusClass(order.status)]">
+                    {{ t(`status.${order.status.toLowerCase()}`) }}
+                  </span>
+                </td>
+                <td class="col-date">{{ formatDate(order.order_date) }}</td>
+                <td class="col-date">{{ formatDate(order.expected_delivery) }}</td>
+                <td class="col-lead">{{ t('orders.leadTimeDays', { days: order.lead_time_days }) }}</td>
+                <td class="col-value"><strong>{{ currencySymbol }}{{ order.total_value.toLocaleString() }}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">{{ t('orders.allOrders') }} ({{ regularOrders.length }})</h3>
         </div>
         <div class="table-container">
           <table class="orders-table">
@@ -45,7 +85,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="order in orders" :key="order.id">
+              <tr v-for="order in regularOrders" :key="order.id">
                 <td class="col-order-number"><strong>{{ order.order_number }}</strong></td>
                 <td class="col-customer">{{ translateCustomerName(order.customer) }}</td>
                 <td class="col-items">
@@ -95,6 +135,10 @@ export default {
     const loading = ref(true)
     const error = ref(null)
     const orders = ref([])
+    const submittedOrders = ref([])
+
+    // Customer name used by restocking orders created from the Restocking tab
+    const RESTOCKING_CUSTOMER = 'Internal Restocking'
 
     // Use shared filters
     const {
@@ -105,18 +149,28 @@ export default {
       getCurrentFilters
     } = useFilters()
 
+    // Restocking orders are shown in the Submitted Orders section, so exclude them
+    // here to avoid listing them twice (table rows, table count and status stats)
+    const regularOrders = computed(() => {
+      return orders.value.filter(order => order.customer !== RESTOCKING_CUSTOMER)
+    })
+
+    const fetchOrders = async () => {
+      const filters = getCurrentFilters()
+      const fetchedOrders = await api.getOrders(filters)
+
+      // Sort orders by order_date (earliest first)
+      orders.value = fetchedOrders.sort((a, b) => {
+        const dateA = new Date(a.order_date)
+        const dateB = new Date(b.order_date)
+        return dateA - dateB
+      })
+    }
+
     const loadOrders = async () => {
       try {
         loading.value = true
-        const filters = getCurrentFilters()
-        const fetchedOrders = await api.getOrders(filters)
-
-        // Sort orders by order_date (earliest first)
-        orders.value = fetchedOrders.sort((a, b) => {
-          const dateA = new Date(a.order_date)
-          const dateB = new Date(b.order_date)
-          return dateA - dateB
-        })
+        await fetchOrders()
       } catch (err) {
         error.value = 'Failed to load orders: ' + err.message
       } finally {
@@ -124,13 +178,44 @@ export default {
       }
     }
 
-    // Watch for filter changes and reload data
+    // Submitted orders are fetched WITHOUT filters: the warehouse/category filters
+    // would hide restocking orders, which have no warehouse or category.
+    // The customer name is filtered client-side because the API has no customer filter.
+    // Loaded once on page load only, not on filter changes.
+    const fetchSubmittedOrders = async () => {
+      try {
+        const allOrders = await api.getOrders({})
+        const restockingOrders = allOrders.filter(order => order.customer === RESTOCKING_CUSTOMER)
+
+        submittedOrders.value = restockingOrders.sort((a, b) => {
+          const dateA = new Date(a.order_date)
+          const dateB = new Date(b.order_date)
+          return dateA - dateB
+        })
+      } catch (err) {
+        error.value = 'Failed to load submitted orders: ' + err.message
+      }
+    }
+
+    // Load the filtered orders and the submitted orders together on page load
+    const loadPage = async () => {
+      loading.value = true
+      try {
+        await Promise.all([fetchOrders(), fetchSubmittedOrders()])
+      } catch (err) {
+        error.value = 'Failed to load orders: ' + err.message
+      } finally {
+        loading.value = false
+      }
+    }
+
+    // Watch for filter changes and reload data (submitted orders are not affected)
     watch([selectedPeriod, selectedLocation, selectedCategory, selectedStatus], () => {
       loadOrders()
     })
 
     const getOrdersByStatus = (status) => {
-      return orders.value.filter(order => order.status === status)
+      return regularOrders.value.filter(order => order.status === status)
     }
 
     const getOrderStatusClass = (status) => {
@@ -153,13 +238,15 @@ export default {
       })
     }
 
-    onMounted(loadOrders)
+    onMounted(loadPage)
 
     return {
       t,
       loading,
       error,
       orders,
+      regularOrders,
+      submittedOrders,
       getOrdersByStatus,
       getOrderStatusClass,
       formatDate,
@@ -201,6 +288,16 @@ export default {
 
 .col-value {
   width: 120px;
+}
+
+.col-lead {
+  width: 120px;
+}
+
+.submitted-empty {
+  padding: 1.5rem;
+  color: #64748b;
+  font-size: 0.875rem;
 }
 
 /* Items details styling */

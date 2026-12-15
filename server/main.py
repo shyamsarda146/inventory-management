@@ -1,8 +1,13 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
-from pydantic import BaseModel
+from datetime import datetime, timedelta
+from pydantic import BaseModel, Field
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
+
+# Customer name stamped on orders placed from the Restocking tab.
+# Orders.vue uses it to pick these out for the Submitted Orders section.
+RESTOCKING_CUSTOMER = "Internal Restocking"
 
 app = FastAPI(title="Factory Inventory Management System")
 
@@ -80,6 +85,8 @@ class Order(BaseModel):
     actual_delivery: Optional[str] = None
     warehouse: Optional[str] = None
     category: Optional[str] = None
+    # Only set on orders placed from the Restocking tab; None for existing orders.
+    lead_time_days: Optional[int] = None
 
 class DemandForecast(BaseModel):
     id: str
@@ -89,6 +96,8 @@ class DemandForecast(BaseModel):
     forecasted_demand: int
     trend: str
     period: str
+    unit_cost: float
+    lead_time_days: int
 
 class BacklogItem(BaseModel):
     id: str
@@ -303,6 +312,111 @@ def get_monthly_trends():
     result = list(months.values())
     result.sort(key=lambda x: x['month'])
     return result
+
+# Restocking models
+
+class RestockingItem(BaseModel):
+    item_sku: str
+    item_name: str
+    quantity: int
+    unit_cost: float
+    line_total: float
+    lead_time_days: int
+
+class RestockingRecommendations(BaseModel):
+    items: List[RestockingItem]
+    total_cost: float
+    remaining_budget: float
+
+class RestockingOrderLine(BaseModel):
+    item_sku: str
+    quantity: int = Field(gt=0)
+
+class CreateRestockingOrderRequest(BaseModel):
+    items: List[RestockingOrderLine] = Field(min_length=1)
+
+# Restocking endpoints
+
+@app.get("/api/restocking/recommendations", response_model=RestockingRecommendations)
+def get_restocking_recommendations(budget: float = Query(..., ge=0)):
+    """Recommend forecast items to restock, ranked by rising demand, within a budget"""
+    # Only items whose demand is forecast to rise are candidates. Ranking by the
+    # size of the rise means the biggest shortfalls are funded first.
+    candidates = sorted(
+        (f for f in demand_forecasts if f["forecasted_demand"] - f["current_demand"] > 0),
+        key=lambda f: f["forecasted_demand"] - f["current_demand"],
+        reverse=True,
+    )
+
+    selected = []
+    remaining = budget
+    for forecast in candidates:
+        quantity = forecast["forecasted_demand"]
+        line_total = round(quantity * forecast["unit_cost"], 2)
+        # Skip an item that doesn't fit instead of stopping. A lower-ranked, cheaper
+        # item may still fit in what's left of the budget.
+        if line_total > remaining:
+            continue
+        remaining = round(remaining - line_total, 2)
+        selected.append({
+            "item_sku": forecast["item_sku"],
+            "item_name": forecast["item_name"],
+            "quantity": quantity,
+            "unit_cost": forecast["unit_cost"],
+            "line_total": line_total,
+            "lead_time_days": forecast["lead_time_days"],
+        })
+
+    return {
+        "items": selected,
+        "total_cost": round(budget - remaining, 2),
+        "remaining_budget": remaining,
+    }
+
+@app.post("/api/restocking/orders", response_model=Order, status_code=201)
+def create_restocking_order(request: CreateRestockingOrderRequest):
+    """Place a restocking order. The order is added to the in-memory order list."""
+    forecasts_by_sku = {f["item_sku"]: f for f in demand_forecasts}
+
+    lines = []
+    total_value = 0.0
+    # The order is ready when the slowest item arrives, so its lead time is the
+    # maximum lead time across its items, not the sum.
+    lead_time_days = 0
+    for line in request.items:
+        forecast = forecasts_by_sku.get(line.item_sku)
+        if forecast is None:
+            raise HTTPException(status_code=400, detail=f"Unknown SKU: {line.item_sku}")
+        line_value = round(line.quantity * forecast["unit_cost"], 2)
+        total_value += line_value
+        lead_time_days = max(lead_time_days, forecast["lead_time_days"])
+        lines.append({
+            "sku": forecast["item_sku"],
+            "name": forecast["item_name"],
+            "quantity": line.quantity,
+            "unit_price": forecast["unit_cost"],
+        })
+
+    now = datetime.now()
+    restocking_count = sum(1 for o in orders if o.get("customer") == RESTOCKING_CUSTOMER)
+    new_order = {
+        "id": str(max(int(o["id"]) for o in orders) + 1),
+        "order_number": f"RST-{now.year}-{restocking_count + 1:04d}",
+        "customer": RESTOCKING_CUSTOMER,
+        "items": lines,
+        "status": "Processing",
+        "warehouse": None,
+        "category": None,
+        "order_date": now.isoformat(timespec="seconds"),
+        "expected_delivery": (now + timedelta(days=lead_time_days)).isoformat(timespec="seconds"),
+        "total_value": round(total_value, 2),
+        "actual_delivery": None,
+        "lead_time_days": lead_time_days,
+    }
+    # Appending to the shared list is intentional: submitted orders must show up in
+    # GET /api/orders. They are lost when the server restarts, like all mock data.
+    orders.append(new_order)
+    return new_order
 
 if __name__ == "__main__":
     import uvicorn
